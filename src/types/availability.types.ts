@@ -78,3 +78,38 @@ export interface WeeklyAvailability {
 	/** Array of availability schedules. Must contain at least one schedule. */
 	schedules: DaySchedule[]
 }
+
+/**
+ * Marker for a date-level override state.
+ * Mirrors the "availability_override_days" concept in schema design.
+ */
+export interface AvailabilityOverrideDay {
+	/** Local date in schedule timezone, formatted as YYYY-MM-DD. */
+	dateLocal: string
+	/** Explicit full-day closure marker for this date. */
+	isFullDayUnavailable: boolean
+}
+
+/**
+ * Date-scoped availability window rule.
+ * Mirrors DATE_OVERRIDE rows in "availability_rules".
+ */
+export interface DateOverrideRule {
+	/** Local date in schedule timezone, formatted as YYYY-MM-DD. */
+	dateLocal: string
+	/**
+	 * Start time in HH:mm format or minutes from midnight.
+	 * Must be strictly before end and within same local date.
+	 */
+	start: string | number
+	/**
+	 * End time in HH:mm format or minutes from midnight.
+	 * Must be strictly after start and within same local date.
+	 */
+	end: string | number
+	/**
+	 * Whether this window is available or unavailable.
+	 * Defaults to true when omitted.
+	 */
+	isAvailable?: boolean
+}

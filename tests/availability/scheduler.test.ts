@@ -217,6 +217,168 @@ describe('AvailabilityScheduler', () => {
 		expect(slots[0]?.start.getUTCHours()).toBe(9)
 	})
 
+	describe('date override functionality', () => {
+		test('date override with custom windows replaces weekly availability for that date', () => {
+			const availability: WeeklyAvailability = {
+				schedules: [{ days: ['monday'], start: '09:00', end: '17:00' }],
+			}
+			const scheduler = new AvailabilityScheduler(availability, 'UTC')
+
+			scheduler.setDateOverride('2024-01-01', [{ start: '12:00', end: '14:00' }])
+
+			const slots = scheduler.findAvailableSlots(
+				new Date('2024-01-01T08:00:00Z'),
+				new Date('2024-01-01T18:00:00Z'),
+				{ slotDuration: 60, slotSplit: 60 }
+			)
+
+			expect(slots).toHaveLength(2)
+			expect(slots[0]!.start).toEqual(new Date('2024-01-01T12:00:00Z'))
+			expect(slots[1]!.start).toEqual(new Date('2024-01-01T13:00:00Z'))
+			expect(slots[1]!.end).toEqual(new Date('2024-01-01T14:00:00Z'))
+		})
+
+		test('full-day unavailable override produces zero slots for the date', () => {
+			const availability: WeeklyAvailability = {
+				schedules: [{ days: ['monday'], start: '09:00', end: '17:00' }],
+			}
+			const scheduler = new AvailabilityScheduler(availability, 'UTC')
+
+			scheduler.setDateOverrideUnavailable('2024-01-01')
+
+			const slots = scheduler.findAvailableSlots(
+				new Date('2024-01-01T08:00:00Z'),
+				new Date('2024-01-01T18:00:00Z'),
+				{ slotDuration: 60, slotSplit: 60 }
+			)
+
+			expect(slots).toHaveLength(0)
+		})
+
+		test('removing a date override reverts to weekly behavior', () => {
+			const availability: WeeklyAvailability = {
+				schedules: [{ days: ['monday'], start: '09:00', end: '17:00' }],
+			}
+			const scheduler = new AvailabilityScheduler(availability, 'UTC')
+
+			scheduler.setDateOverrideUnavailable('2024-01-01')
+			expect(
+				scheduler.findAvailableSlots(new Date('2024-01-01T08:00:00Z'), new Date('2024-01-01T18:00:00Z'), {
+					slotDuration: 60,
+					slotSplit: 60,
+				})
+			).toHaveLength(0)
+
+			scheduler.removeDateOverride('2024-01-01')
+
+			const slotsAfterRemove = scheduler.findAvailableSlots(
+				new Date('2024-01-01T08:00:00Z'),
+				new Date('2024-01-01T18:00:00Z'),
+				{ slotDuration: 60, slotSplit: 60 }
+			)
+			expect(slotsAfterRemove).toHaveLength(8)
+			expect(slotsAfterRemove[0]!.start).toEqual(new Date('2024-01-01T09:00:00Z'))
+		})
+
+		test('rejects overlapping windows in date override', () => {
+			const scheduler = new AvailabilityScheduler({
+				schedules: [{ days: ['monday'], start: '09:00', end: '17:00' }],
+			})
+
+			expect(() =>
+				scheduler.setDateOverride('2024-01-01', [
+					{ start: '09:00', end: '12:00' },
+					{ start: '11:00', end: '13:00' },
+				])
+				).toThrow()
+		})
+
+		test('date overrides work without weekly availability', () => {
+			const scheduler = new AvailabilityScheduler(undefined, 'UTC')
+			scheduler.setDateOverride('2024-01-01', [{ start: '12:00', end: '14:00' }])
+
+			const slots = scheduler.findAvailableSlots(
+				new Date('2024-01-01T08:00:00Z'),
+				new Date('2024-01-01T18:00:00Z'),
+				{ slotDuration: 60, slotSplit: 60 }
+			)
+
+			expect(slots).toHaveLength(2)
+			expect(slots[0]!.start).toEqual(new Date('2024-01-01T12:00:00Z'))
+			expect(slots[1]!.start).toEqual(new Date('2024-01-01T13:00:00Z'))
+		})
+
+		test('full-day unavailable override works without weekly availability', () => {
+			const scheduler = new AvailabilityScheduler(undefined, 'UTC')
+			scheduler.setDateOverrideUnavailable('2024-01-01')
+
+			const slots = scheduler.findAvailableSlots(
+				new Date('2024-01-01T08:00:00Z'),
+				new Date('2024-01-01T18:00:00Z'),
+				{ slotDuration: 60, slotSplit: 60 }
+			)
+
+			expect(slots).toHaveLength(0)
+		})
+
+		test('supports isAvailable=false as an explicit closed window inside availability windows', () => {
+			const scheduler = new AvailabilityScheduler(undefined, 'UTC')
+			scheduler.setDateOverride('2024-01-01', [
+				{ start: '09:00', end: '12:00', isAvailable: true },
+				{ start: '10:00', end: '11:00', isAvailable: false },
+			])
+
+			const slots = scheduler.findAvailableSlots(
+				new Date('2024-01-01T08:00:00Z'),
+				new Date('2024-01-01T13:00:00Z'),
+				{ slotDuration: 60, slotSplit: 60 }
+			)
+
+			expect(slots).toHaveLength(2)
+			expect(slots[0]!.start).toEqual(new Date('2024-01-01T09:00:00Z'))
+			expect(slots[0]!.end).toEqual(new Date('2024-01-01T10:00:00Z'))
+			expect(slots[1]!.start).toEqual(new Date('2024-01-01T11:00:00Z'))
+			expect(slots[1]!.end).toEqual(new Date('2024-01-01T12:00:00Z'))
+		})
+
+		test('applies dateLocal override in non-UTC timezone across UTC date boundary', () => {
+			const scheduler = new AvailabilityScheduler(undefined, 'Asia/Tokyo')
+			// 2024-01-01 00:30-01:30 JST = 2023-12-31 15:30-16:30 UTC
+			scheduler.setDateOverride('2024-01-01', [{ start: '00:30', end: '01:30' }])
+
+			const slots = scheduler.findAvailableSlots(
+				new Date('2023-12-31T15:00:00Z'),
+				new Date('2023-12-31T17:00:00Z'),
+				{ slotDuration: 30, slotSplit: 30 }
+			)
+
+			expect(slots).toHaveLength(2)
+			expect(slots[0]!.start).toEqual(new Date('2023-12-31T15:30:00Z'))
+			expect(slots[0]!.end).toEqual(new Date('2023-12-31T16:00:00Z'))
+			expect(slots[1]!.start).toEqual(new Date('2023-12-31T16:00:00Z'))
+			expect(slots[1]!.end).toEqual(new Date('2023-12-31T16:30:00Z'))
+		})
+
+		test('date override precedence remains correct on DST transition date', () => {
+			const availability: WeeklyAvailability = {
+				schedules: [{ days: ['sunday'], start: '00:00', end: '23:59' }],
+			}
+			const scheduler = new AvailabilityScheduler(availability, 'America/New_York')
+			// DST starts on 2024-03-10 in New York. Override should still replace weekly hours for that local date.
+			scheduler.setDateOverride('2024-03-10', [{ start: '09:00', end: '10:00' }])
+
+			const slots = scheduler.findAvailableSlots(
+				new Date('2024-03-10T12:00:00Z'),
+				new Date('2024-03-10T16:00:00Z'),
+				{ slotDuration: 60, slotSplit: 60 }
+			)
+
+			expect(slots).toHaveLength(1)
+			expect(slots[0]!.start).toEqual(new Date('2024-03-10T13:00:00Z'))
+			expect(slots[0]!.end).toEqual(new Date('2024-03-10T14:00:00Z'))
+		})
+	})
+
 	describe('K-overlaps functionality', () => {
 		let scheduler: AvailabilityScheduler
 

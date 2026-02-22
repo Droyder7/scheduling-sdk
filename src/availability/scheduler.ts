@@ -4,9 +4,11 @@ import { findAvailableSlotsWithOverlaps } from '../helpers/busy-time/free-interv
 import { mergeBusyTimes } from '../helpers/busy-time/merge'
 import { applyPadding } from '../helpers/busy-time/padding'
 import { generateSlots } from '../helpers/slot/generator'
-import type { WeeklyAvailability } from '../types/availability.types'
+import { convertTimeStringToUTC } from '../helpers/time/timezone'
+import type { AvailabilityOverrideDay, DateOverrideRule, WeeklyAvailability } from '../types/availability.types'
 import type { BusyTime, SchedulingOptions, TimeSlot } from '../types/scheduling.types'
 import { validateWeeklyAvailability } from '../validators/availability.validator'
+import { validateDateLocal, validateDateOverrideRules } from '../validators/date-override.validator'
 import { validateOptions } from '../validators/options.validator'
 
 /**
@@ -37,6 +39,8 @@ export class AvailabilityScheduler {
 	private scheduler: Scheduler
 	private availability?: WeeklyAvailability
 	private timezone: string
+	private availabilityOverrideDays: Map<string, AvailabilityOverrideDay>
+	private dateOverrideRules: Map<string, DateOverrideRule[]>
 
 	/**
 	 * Creates a new AvailabilityScheduler with optional weekly availability pattern and existing busy times.
@@ -67,6 +71,8 @@ export class AvailabilityScheduler {
 		this.availability = availability
 		this.timezone = this.resolveAndValidateTimezone(timezone)
 		this.scheduler = new Scheduler(existingBusyTimes)
+		this.availabilityOverrideDays = new Map()
+		this.dateOverrideRules = new Map()
 	}
 
 	/**
@@ -116,6 +122,100 @@ export class AvailabilityScheduler {
 	 */
 	getAvailability(): WeeklyAvailability | undefined {
 		return this.availability
+	}
+
+	/**
+	 * Sets custom availability windows for one local date.
+	 * This creates or updates an override marker for the date and replaces any existing override windows.
+	 * The date override fully replaces weekly availability for that date.
+	 *
+	 * @param dateLocal - Local date in YYYY-MM-DD format (interpreted in scheduler timezone)
+	 * @param windows - One or more same-day availability windows
+	 *
+	 * @throws {Error} If date format is invalid, windows are invalid, or windows overlap
+	 */
+	setDateOverride(
+		dateLocal: string,
+		windows: Array<{ start: string | number; end: string | number; isAvailable?: boolean }>
+	): void {
+		const rules: DateOverrideRule[] = windows.map(window => ({
+			dateLocal,
+			start: window.start,
+			end: window.end,
+			isAvailable: window.isAvailable,
+		}))
+		validateDateOverrideRules(dateLocal, rules)
+
+		this.availabilityOverrideDays.set(dateLocal, { dateLocal, isFullDayUnavailable: false })
+		this.dateOverrideRules.set(
+			dateLocal,
+			rules.map(rule => ({ ...rule }))
+		)
+	}
+
+	/**
+	 * Sets a date override as fully unavailable.
+	 * This creates or updates an override marker and clears override windows for that date.
+	 *
+	 * @param dateLocal - Local date in YYYY-MM-DD format (interpreted in scheduler timezone)
+	 * @throws {Error} If date format is invalid
+	 */
+	setDateOverrideUnavailable(dateLocal: string): void {
+		validateDateLocal(dateLocal)
+		this.availabilityOverrideDays.set(dateLocal, { dateLocal, isFullDayUnavailable: true })
+		this.dateOverrideRules.delete(dateLocal)
+	}
+
+	/**
+	 * Removes a date override marker and its windows for the specified local date.
+	 * After removal, weekly availability applies again for that date.
+	 *
+	 * @param dateLocal - Local date in YYYY-MM-DD format (interpreted in scheduler timezone)
+	 * @throws {Error} If date format is invalid
+	 */
+	removeDateOverride(dateLocal: string): void {
+		validateDateLocal(dateLocal)
+		this.availabilityOverrideDays.delete(dateLocal)
+		this.dateOverrideRules.delete(dateLocal)
+	}
+
+	/**
+	 * Clears all date overrides.
+	 */
+	clearDateOverrides(): void {
+		this.availabilityOverrideDays.clear()
+		this.dateOverrideRules.clear()
+	}
+
+	/**
+	 * Returns the date override state for one date, if present.
+	 *
+	 * @param dateLocal - Local date in YYYY-MM-DD format
+	 */
+	getDateOverride(
+		dateLocal: string
+	): { overrideDay: AvailabilityOverrideDay; overrideRules: DateOverrideRule[] } | undefined {
+		validateDateLocal(dateLocal)
+		const overrideDay = this.availabilityOverrideDays.get(dateLocal)
+		if (!overrideDay) return undefined
+
+		const overrideRules = this.dateOverrideRules.get(dateLocal) ?? []
+		return {
+			overrideDay: { ...overrideDay },
+			overrideRules: overrideRules.map(rule => ({ ...rule })),
+		}
+	}
+
+	/**
+	 * Returns all date override markers and rules.
+	 * This mirrors the internal storage model of separate override days and date-scoped rules.
+	 */
+	getDateOverrides(): { overrideDays: AvailabilityOverrideDay[]; overrideRules: DateOverrideRule[] } {
+		const overrideDays = Array.from(this.availabilityOverrideDays.values()).map(day => ({ ...day }))
+		const overrideRules = Array.from(this.dateOverrideRules.values())
+			.flat()
+			.map(rule => ({ ...rule }))
+		return { overrideDays, overrideRules }
 	}
 
 	/**
@@ -276,7 +376,7 @@ export class AvailabilityScheduler {
 		// Validate options early
 		validateOptions(normalizedOptions)
 
-		if (!this.availability) {
+		if (!this.availability && this.availabilityOverrideDays.size === 0) {
 			return this.scheduler.findAvailableSlots(startTime, endTime, normalizedOptions)
 		}
 
@@ -347,6 +447,41 @@ export class AvailabilityScheduler {
 	 * @private
 	 */
 	private generateAvailabilityBusyTimes(startTime: Date, endTime: Date): BusyTime[] {
+		const weeklyBusyTimes = this.availability
+			? this.generateWeeklyAvailabilityBusyTimes(startTime, endTime)
+			: []
+		if (this.availabilityOverrideDays.size === 0) {
+			return weeklyBusyTimes
+		}
+
+		const applicableOverrides: Array<{
+			dateLocal: string
+			overrideDay: AvailabilityOverrideDay
+			effectiveRange: { start: Date; end: Date }
+		}> = []
+		const overrideRanges: BusyTime[] = []
+
+		for (const [dateLocal, overrideDay] of this.availabilityOverrideDays.entries()) {
+			const localDayRange = this.getUtcRangeForLocalDate(dateLocal)
+			const effectiveRange = this.intersectRanges(localDayRange.start, localDayRange.end, startTime, endTime)
+			if (!effectiveRange) continue
+
+			applicableOverrides.push({ dateLocal, overrideDay, effectiveRange })
+			overrideRanges.push({ start: effectiveRange.start, end: effectiveRange.end })
+		}
+
+		// Override precedence: remove weekly-derived busy segments for all overridden dates in one pass.
+		const effectiveBusyTimes = this.subtractRangesFromBusyTimes(weeklyBusyTimes, overrideRanges)
+
+		for (const { dateLocal, overrideDay, effectiveRange } of applicableOverrides) {
+			const overrideBusyTimes = this.computeOverrideBusyTimes(dateLocal, overrideDay, effectiveRange.start, effectiveRange.end)
+			effectiveBusyTimes.push(...overrideBusyTimes)
+		}
+
+		return effectiveBusyTimes
+	}
+
+	private generateWeeklyAvailabilityBusyTimes(startTime: Date, endTime: Date): BusyTime[] {
 		const firstWeekStart = this.getMonday(startTime)
 		const lastWeekStart = this.getMonday(endTime)
 		const allBusyTimes: BusyTime[] = []
@@ -363,6 +498,175 @@ export class AvailabilityScheduler {
 		}
 
 		return allBusyTimes
+	}
+
+	private computeOverrideBusyTimes(
+		dateLocal: string,
+		overrideDay: AvailabilityOverrideDay,
+		rangeStart: Date,
+		rangeEnd: Date
+	): BusyTime[] {
+		if (overrideDay.isFullDayUnavailable) {
+			return [{ start: new Date(rangeStart), end: new Date(rangeEnd) }]
+		}
+
+		const localDayRange = this.getUtcRangeForLocalDate(dateLocal)
+		const dateRules = this.dateOverrideRules.get(dateLocal) ?? []
+		if (dateRules.length === 0) {
+			return [{ start: new Date(rangeStart), end: new Date(rangeEnd) }]
+		}
+
+		const localDate = this.parseDateLocal(dateLocal)
+		const nextLocalDate = new Date(localDate)
+		nextLocalDate.setDate(nextLocalDate.getDate() + 1)
+
+		const availableRules = dateRules.filter(rule => rule.isAvailable !== false)
+		const unavailableRules = dateRules.filter(rule => rule.isAvailable === false)
+		if (availableRules.length === 0) {
+			return [{ start: new Date(rangeStart), end: new Date(rangeEnd) }]
+		}
+
+		const availabilityIntervals = availableRules.map(rule => this.convertRuleToUtcInterval(rule, localDate, nextLocalDate))
+		const unavailableIntervals = unavailableRules.map(rule => this.convertRuleToUtcInterval(rule, localDate, nextLocalDate))
+
+		const mergedAvailability = this.mergeIntervals(availabilityIntervals)
+		const busyForLocalDay = this.complementIntervals(localDayRange.start, localDayRange.end, mergedAvailability)
+		const combinedBusy = this.mergeIntervals([...busyForLocalDay, ...unavailableIntervals])
+		return this.filterBusyTimesToRange(combinedBusy, rangeStart, rangeEnd)
+	}
+
+	private convertRuleToUtcInterval(rule: DateOverrideRule, localDate: Date, nextLocalDate: Date): BusyTime {
+		const start = convertTimeStringToUTC(rule.start, localDate, this.timezone)
+
+		let end: Date
+		const endIsEndOfDay =
+			(typeof rule.end === 'string' && rule.end === '23:59') || (typeof rule.end === 'number' && rule.end === 1439)
+		if (endIsEndOfDay && this.timezone !== 'UTC') {
+			end = convertTimeStringToUTC('00:00', nextLocalDate, this.timezone)
+		} else {
+			end = convertTimeStringToUTC(rule.end, localDate, this.timezone)
+		}
+
+		return { start, end }
+	}
+
+	private mergeIntervals(intervals: BusyTime[]): BusyTime[] {
+		if (intervals.length === 0) return []
+		const sorted = intervals
+			.map(interval => ({ start: new Date(interval.start), end: new Date(interval.end) }))
+			.sort((a, b) => a.start.getTime() - b.start.getTime())
+
+		const merged: BusyTime[] = [sorted[0]!]
+		for (let i = 1; i < sorted.length; i++) {
+			const current = sorted[i]!
+			const last = merged[merged.length - 1]!
+			if (current.start.getTime() <= last.end.getTime()) {
+				if (current.end.getTime() > last.end.getTime()) {
+					last.end = current.end
+				}
+			} else {
+				merged.push(current)
+			}
+		}
+		return merged
+	}
+
+	private complementIntervals(start: Date, end: Date, availabilityIntervals: BusyTime[]): BusyTime[] {
+		const busy: BusyTime[] = []
+		let cursor = start.getTime()
+		const rangeEnd = end.getTime()
+
+		for (const availability of availabilityIntervals) {
+			const s = Math.max(availability.start.getTime(), start.getTime())
+			const e = Math.min(availability.end.getTime(), rangeEnd)
+			if (s >= e) continue
+
+			if (cursor < s) {
+				busy.push({ start: new Date(cursor), end: new Date(s) })
+			}
+			cursor = Math.max(cursor, e)
+			if (cursor >= rangeEnd) break
+		}
+
+		if (cursor < rangeEnd) {
+			busy.push({ start: new Date(cursor), end: new Date(rangeEnd) })
+		}
+		return busy
+	}
+
+	private subtractRangesFromBusyTimes(busyTimes: BusyTime[], ranges: BusyTime[]): BusyTime[] {
+		if (ranges.length === 0) {
+			return busyTimes.map(busy => ({ start: new Date(busy.start), end: new Date(busy.end) }))
+		}
+
+		const mergedRanges = this.mergeIntervals(ranges)
+		const sortedBusyTimes = busyTimes
+			.map(busy => ({ start: new Date(busy.start), end: new Date(busy.end) }))
+			.sort((a, b) => a.start.getTime() - b.start.getTime())
+		const out: BusyTime[] = []
+		let rangeIndex = 0
+
+		for (const busy of sortedBusyTimes) {
+			let segmentStart = busy.start.getTime()
+			const segmentEnd = busy.end.getTime()
+
+			while (rangeIndex < mergedRanges.length && mergedRanges[rangeIndex]!.end.getTime() <= segmentStart) {
+				rangeIndex++
+			}
+
+			let currentRangeIndex = rangeIndex
+			while (currentRangeIndex < mergedRanges.length) {
+				const currentRange = mergedRanges[currentRangeIndex]!
+				const rangeStart = currentRange.start.getTime()
+				const rangeEnd = currentRange.end.getTime()
+
+				if (rangeStart >= segmentEnd) break
+
+				if (segmentStart < rangeStart) {
+					out.push({ start: new Date(segmentStart), end: new Date(Math.min(rangeStart, segmentEnd)) })
+				}
+
+				segmentStart = Math.max(segmentStart, rangeEnd)
+				if (segmentStart >= segmentEnd) break
+
+				currentRangeIndex++
+			}
+
+			if (segmentStart < segmentEnd) {
+				out.push({ start: new Date(segmentStart), end: new Date(segmentEnd) })
+			}
+		}
+
+		return out
+	}
+
+	private intersectRanges(
+		aStart: Date,
+		aEnd: Date,
+		bStart: Date,
+		bEnd: Date
+	): { start: Date; end: Date } | undefined {
+		const start = new Date(Math.max(aStart.getTime(), bStart.getTime()))
+		const end = new Date(Math.min(aEnd.getTime(), bEnd.getTime()))
+		return start < end ? { start, end } : undefined
+	}
+
+	private getUtcRangeForLocalDate(dateLocal: string): { start: Date; end: Date } {
+		const localDate = this.parseDateLocal(dateLocal)
+		const nextLocalDate = new Date(localDate)
+		nextLocalDate.setDate(nextLocalDate.getDate() + 1)
+		return {
+			start: convertTimeStringToUTC('00:00', localDate, this.timezone),
+			end: convertTimeStringToUTC('00:00', nextLocalDate, this.timezone),
+		}
+	}
+
+	private parseDateLocal(dateLocal: string): Date {
+		const [yearRaw, monthRaw, dayRaw] = dateLocal.split('-')
+		const year = Number(yearRaw)
+		const month = Number(monthRaw)
+		const day = Number(dayRaw)
+		return new Date(year, month - 1, day)
 	}
 
 	/**

@@ -107,6 +107,11 @@ const scheduler = new AvailabilityScheduler(availability, 'America/New_York')
 
 - `setAvailability(availability: WeeklyAvailability): void` — replaces the existing availability pattern.
 - `getAvailability(): WeeklyAvailability | undefined` — returns the current availability pattern.
+- `setDateOverride(date: string, override: DateOverride): void` — sets/replaces an override for one local date (`YYYY-MM-DD`).
+- `setDateOverrides(entries: DateOverrideEntry[]): void` — batch sets overrides (last write wins for duplicate dates).
+- `getDateOverride(date: string): DateOverride | undefined` — returns a copy of the override for the date.
+- `removeDateOverride(date: string): void` — removes override for the date (idempotent no-op if missing).
+- `clearDateOverrides(): void` — clears all overrides.
 - `addBusyTime(busyTime: BusyTime): void`
 - `addBusyTimes(busyTimes: BusyTime[]): void`
 - `clearBusyTimes(): void`
@@ -120,6 +125,9 @@ Important behavior:
 - If no availability pattern is set, behaves like the standard Scheduler
 - If availability is set, only returns slots within available periods
 - Combines availability restrictions with manually added busy times
+- If a date override exists, it fully replaces weekly availability for that date
+- Date overrides also work when availability is undefined (override-only scheduling)
+- Date keys are interpreted in the scheduler timezone
 
 ```typescript
 const slots = scheduler.findAvailableSlots(
@@ -127,6 +135,40 @@ const slots = scheduler.findAvailableSlots(
   new Date('2024-01-15T18:00:00Z'),
   { slotDuration: 60, slotSplit: 60, padding: 15 }
 )
+```
+
+### Date Override Types
+
+```typescript
+type TimeWindow = {
+  start: string | number
+  end: string | number
+}
+
+type DateOverride =
+  | { type: 'unavailable' }
+  | { type: 'custom'; windows: TimeWindow[] }
+
+type DateOverrideEntry = {
+  date: string // YYYY-MM-DD in scheduler timezone
+  override: DateOverride
+}
+```
+
+Example:
+
+```typescript
+const scheduler = new AvailabilityScheduler(undefined, 'America/New_York')
+
+scheduler.setDateOverride('2024-12-24', {
+  type: 'custom',
+  windows: [
+    { start: '09:00', end: '12:00' },
+    { start: '13:00', end: '15:00' },
+  ],
+})
+
+scheduler.setDateOverride('2024-12-25', { type: 'unavailable' })
 ```
 
 ## Helper Functions

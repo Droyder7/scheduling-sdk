@@ -1,12 +1,16 @@
 import { Scheduler } from '../core/scheduler'
-import { weeklyAvailabilityToBusyTimes } from '../helpers/availability/converter'
+import {
+	buildAvailabilityBusyTimesWithDateOverrides,
+	type WeeklyWindowsByDay,
+} from '../helpers/availability/date-override-converter'
 import { findAvailableSlotsWithOverlaps } from '../helpers/busy-time/free-intervals'
 import { mergeBusyTimes } from '../helpers/busy-time/merge'
 import { applyPadding } from '../helpers/busy-time/padding'
 import { generateSlots } from '../helpers/slot/generator'
-import type { WeeklyAvailability } from '../types/availability.types'
+import type { DateOverride, DateOverrideEntry, WeeklyAvailability } from '../types/availability.types'
 import type { BusyTime, SchedulingOptions, TimeSlot } from '../types/scheduling.types'
 import { validateWeeklyAvailability } from '../validators/availability.validator'
+import { validateDateOverride, validateDateOverrideDateKey } from '../validators/date-override.validator'
 import { validateOptions } from '../validators/options.validator'
 
 /**
@@ -36,7 +40,9 @@ import { validateOptions } from '../validators/options.validator'
 export class AvailabilityScheduler {
 	private scheduler: Scheduler
 	private availability?: WeeklyAvailability
+	private weeklyWindowsByDay?: WeeklyWindowsByDay
 	private timezone: string
+	private dateOverrides: Map<string, DateOverride>
 
 	/**
 	 * Creates a new AvailabilityScheduler with optional weekly availability pattern and existing busy times.
@@ -65,7 +71,9 @@ export class AvailabilityScheduler {
 	constructor(availability?: WeeklyAvailability, timezone?: string, existingBusyTimes: BusyTime[] = []) {
 		validateWeeklyAvailability(availability)
 		this.availability = availability
+		this.weeklyWindowsByDay = this.buildWeeklyWindowsIndex(availability)
 		this.timezone = this.resolveAndValidateTimezone(timezone)
+		this.dateOverrides = new Map()
 		this.scheduler = new Scheduler(existingBusyTimes)
 	}
 
@@ -97,6 +105,7 @@ export class AvailabilityScheduler {
 	setAvailability(availability: WeeklyAvailability): void {
 		validateWeeklyAvailability(availability)
 		this.availability = availability
+		this.weeklyWindowsByDay = this.buildWeeklyWindowsIndex(availability)
 	}
 
 	/**
@@ -116,6 +125,55 @@ export class AvailabilityScheduler {
 	 */
 	getAvailability(): WeeklyAvailability | undefined {
 		return this.availability
+	}
+
+	/**
+	 * Sets or updates a date override for one local date (YYYY-MM-DD).
+	 * Override replaces weekly availability for that date.
+	 */
+	setDateOverride(date: string, override: DateOverride): void {
+		validateDateOverrideDateKey(date)
+		validateDateOverride(override)
+		this.dateOverrides.set(date, this.cloneDateOverride(override))
+	}
+
+	/**
+	 * Sets multiple date overrides. If duplicate dates are provided, last write wins.
+	 */
+	setDateOverrides(entries: DateOverrideEntry[]): void {
+		const validated = entries.map(entry => {
+			validateDateOverrideDateKey(entry.date)
+			validateDateOverride(entry.override)
+			return { date: entry.date, override: this.cloneDateOverride(entry.override) }
+		})
+
+		for (const entry of validated) {
+			this.dateOverrides.set(entry.date, entry.override)
+		}
+	}
+
+	/**
+	 * Returns a copy of the date override for the given date key.
+	 */
+	getDateOverride(date: string): DateOverride | undefined {
+		validateDateOverrideDateKey(date)
+		const override = this.dateOverrides.get(date)
+		return override ? this.cloneDateOverride(override) : undefined
+	}
+
+	/**
+	 * Removes a date override. No-op if no override exists for the date.
+	 */
+	removeDateOverride(date: string): void {
+		validateDateOverrideDateKey(date)
+		this.dateOverrides.delete(date)
+	}
+
+	/**
+	 * Removes all date overrides.
+	 */
+	clearDateOverrides(): void {
+		this.dateOverrides.clear()
 	}
 
 	/**
@@ -276,7 +334,8 @@ export class AvailabilityScheduler {
 		// Validate options early
 		validateOptions(normalizedOptions)
 
-		if (!this.availability) {
+		const hasAvailabilityConstraints = this.availability !== undefined || this.dateOverrides.size > 0
+		if (!hasAvailabilityConstraints) {
 			return this.scheduler.findAvailableSlots(startTime, endTime, normalizedOptions)
 		}
 
@@ -347,57 +406,45 @@ export class AvailabilityScheduler {
 	 * @private
 	 */
 	private generateAvailabilityBusyTimes(startTime: Date, endTime: Date): BusyTime[] {
-		const firstWeekStart = this.getMonday(startTime)
-		const lastWeekStart = this.getMonday(endTime)
-		const allBusyTimes: BusyTime[] = []
+		return buildAvailabilityBusyTimesWithDateOverrides(
+			startTime,
+			endTime,
+			this.timezone,
+			this.availability,
+			this.dateOverrides,
+			this.weeklyWindowsByDay
+		)
+	}
 
-		for (
-			let weekStart = new Date(firstWeekStart);
-			weekStart <= lastWeekStart;
-			weekStart.setDate(weekStart.getDate() + 7)
-		) {
-			const weekBusyTimes = weeklyAvailabilityToBusyTimes(this.availability!, new Date(weekStart), this.timezone)
-
-			const filteredBusyTimes = this.filterBusyTimesToRange(weekBusyTimes, startTime, endTime)
-			allBusyTimes.push(...filteredBusyTimes)
+	private buildWeeklyWindowsIndex(availability?: WeeklyAvailability): WeeklyWindowsByDay | undefined {
+		if (!availability) {
+			return undefined
 		}
-
-		return allBusyTimes
+		const index: WeeklyWindowsByDay = {
+			monday: [],
+			tuesday: [],
+			wednesday: [],
+			thursday: [],
+			friday: [],
+			saturday: [],
+			sunday: [],
+		}
+		for (const schedule of availability.schedules) {
+			for (const day of schedule.days) {
+				index[day].push({ start: schedule.start, end: schedule.end })
+			}
+		}
+		return index
 	}
 
-	/**
-	 * Filters busy times to only include portions that intersect with the given range.
-	 *
-	 * @param busyTimes - Busy times to filter
-	 * @param startTime - Start of the range
-	 * @param endTime - End of the range
-	 * @returns Filtered busy times clipped to the range
-	 * @private
-	 */
-	private filterBusyTimesToRange(busyTimes: BusyTime[], startTime: Date, endTime: Date): BusyTime[] {
-		return busyTimes
-			.filter(busyTime => busyTime.start < endTime && busyTime.end > startTime)
-			.map(busyTime => ({
-				start: new Date(Math.max(busyTime.start.getTime(), startTime.getTime())),
-				end: new Date(Math.min(busyTime.end.getTime(), endTime.getTime())),
-			}))
-	}
-
-	/**
-	 * Gets the Monday of the week containing the given date.
-	 * Used internally for week-based availability processing.
-	 *
-	 * @param date - Any date within the week
-	 * @returns The Monday (start of day) for that week
-	 * @private
-	 */
-	private getMonday(date: Date): Date {
-		const day = date.getUTCDay()
-		const diff = day === 0 ? -6 : 1 - day // Sunday = 0, Monday = 1
-		const monday = new Date(date)
-		monday.setUTCDate(date.getUTCDate() + diff)
-		monday.setUTCHours(0, 0, 0, 0)
-		return monday
+	private cloneDateOverride(override: DateOverride): DateOverride {
+		if (override.type === 'unavailable') {
+			return { type: 'unavailable' }
+		}
+		return {
+			type: 'custom',
+			windows: override.windows.map(window => ({ start: window.start, end: window.end })),
+		}
 	}
 
 	/**

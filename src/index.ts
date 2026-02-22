@@ -21,13 +21,21 @@ export {
 } from './helpers/time/alignment'
 // Export helper functions - Date Math
 export { addMinutes, endOfDay, isSameDay, minutesBetween, startOfDay, subtractMinutes } from './helpers/time/date-math'
-export type { DayOfWeek, DaySchedule, WeeklyAvailability } from './types/availability.types'
+export type {
+	DateOverride,
+	DateOverrideEntry,
+	TimeWindow,
+	DayOfWeek,
+	DaySchedule,
+	WeeklyAvailability,
+} from './types/availability.types'
 export { weekendDays, workDays } from './types/availability.types'
 export type { BusyTime, SchedulingOptions, TimeSlot } from './types/scheduling.types'
 // Export constants
 export { HOURS_PER_DAY, MINUTES_PER_HOUR, MS_PER_DAY, MS_PER_HOUR, MS_PER_MINUTE } from './utils/constants'
 
 export { validateWeeklyAvailability } from './validators/availability.validator'
+export { validateDateOverride, validateDateOverrideDateKey } from './validators/date-override.validator'
 export {
 	validateDuration,
 	validateOffset,

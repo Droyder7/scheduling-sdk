@@ -112,6 +112,38 @@ interface WeeklyAvailability {
 
 - `schedules`: Array of availability schedules. Must contain at least one schedule.
 
+#### TimeWindow
+
+Defines a custom availability window for one overridden date.
+
+```typescript
+interface TimeWindow {
+    start: string | number
+    end: string | number
+}
+```
+
+#### DateOverride
+
+Defines override state for one date.
+
+```typescript
+type DateOverride =
+    | { type: 'unavailable' }
+    | { type: 'custom'; windows: TimeWindow[] }
+```
+
+#### DateOverrideEntry
+
+Associates a local date key with a date override.
+
+```typescript
+interface DateOverrideEntry {
+    date: string // YYYY-MM-DD in scheduler timezone
+    override: DateOverride
+}
+```
+
 ## Functions
 
 ### Creating a Scheduler
@@ -323,6 +355,46 @@ getAvailability(): WeeklyAvailability | undefined
 
 - The current availability pattern, or undefined if none is set
 
+### setDateOverride
+
+Sets or replaces a date override for one local date.
+
+```typescript
+setDateOverride(date: string, override: DateOverride): void
+```
+
+### setDateOverrides
+
+Batch sets date overrides. For duplicate dates in input, last write wins.
+
+```typescript
+setDateOverrides(entries: DateOverrideEntry[]): void
+```
+
+### getDateOverride
+
+Returns the override for a date, if present.
+
+```typescript
+getDateOverride(date: string): DateOverride | undefined
+```
+
+### removeDateOverride
+
+Removes a date override. No-op if not present.
+
+```typescript
+removeDateOverride(date: string): void
+```
+
+### clearDateOverrides
+
+Clears all date overrides.
+
+```typescript
+clearDateOverrides(): void
+```
+
 ### addBusyTime
 
 Adds a single busy time that will be combined with availability-based restrictions.
@@ -403,6 +475,8 @@ findAvailableSlots(
 
 - If no availability pattern is set, behaves like the standard Scheduler
 - If availability is set, only returns slots within available periods
+- If a date override exists, it fully replaces weekly availability for that local date
+- Date overrides also apply when availability is undefined (override-only scheduling)
 
 **Example:**
 

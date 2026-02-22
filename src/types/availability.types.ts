@@ -78,3 +78,23 @@ export interface WeeklyAvailability {
 	/** Array of availability schedules. Must contain at least one schedule. */
 	schedules: DaySchedule[]
 }
+
+export interface TimeWindow {
+	/**
+	 * Start time in 24-hour HH:mm format (e.g., "09:00")
+	 * or in minutes from start of day.
+	 */
+	start: string | number
+	/**
+	 * End time in 24-hour HH:mm format (e.g., "17:00") or "24:00"
+	 * or in minutes from start of day (allowing 1440 for end of day).
+	 */
+	end: string | number
+}
+
+export type DateOverride = { type: 'unavailable' } | { type: 'custom'; windows: TimeWindow[] }
+
+export interface DateOverrideEntry {
+	date: string
+	override: DateOverride
+}

@@ -87,16 +87,16 @@ Defines availability schedule for specific days of the week.
 ```typescript
 interface DaySchedule {
     days: DayOfWeek[]
-    start: string
-    end: string
+    start: string | number
+    end: string | number
 }
 ```
 
 **Properties:**
 
 - `days`: Array of days this schedule applies to. Must contain at least one valid day.
-- `start`: Start time in 24-hour HH:mm format (e.g., "09:00", "14:30")
-- `end`: End time in 24-hour HH:mm format (e.g., "17:00", "23:30"). Must be after start time.
+- `start`: Start time in 24-hour HH:mm format (e.g., "09:00", "14:30") or minutes since midnight.
+- `end`: End time in 24-hour HH:mm format (e.g., "17:00", "23:30") or minutes since midnight. Must be after start time.
 
 #### WeeklyAvailability
 
@@ -111,6 +111,41 @@ interface WeeklyAvailability {
 **Properties:**
 
 - `schedules`: Array of availability schedules. Must contain at least one schedule.
+
+#### AvailabilityOverrideDay
+
+Represents a per-date override marker.
+
+```typescript
+interface AvailabilityOverrideDay {
+    dateLocal: string
+    isFullDayUnavailable: boolean
+}
+```
+
+**Properties:**
+
+- `dateLocal`: Local date key in `YYYY-MM-DD` format, interpreted in scheduler timezone.
+- `isFullDayUnavailable`: Marks that date as completely unavailable.
+
+#### DateOverrideRule
+
+Represents a date-scoped availability rule.
+
+```typescript
+interface DateOverrideRule {
+    dateLocal: string
+    start: string | number
+    end: string | number
+    isAvailable?: boolean
+}
+```
+
+**Properties:**
+
+- `dateLocal`: Local date key in `YYYY-MM-DD` format.
+- `start`/`end`: Window boundaries (`HH:mm` or minutes since midnight), same-date only.
+- `isAvailable` (optional): `true`/`undefined` means available window, `false` means closed window.
 
 ## Functions
 
@@ -323,6 +358,87 @@ getAvailability(): WeeklyAvailability | undefined
 
 - The current availability pattern, or undefined if none is set
 
+### setDateOverride
+
+Creates or updates a date override with one or more windows.
+
+```typescript
+setDateOverride(
+    dateLocal: string,
+    windows: Array<{ start: string | number; end: string | number; isAvailable?: boolean }>
+): void
+```
+
+**Parameters:**
+
+- `dateLocal`: Local date key in `YYYY-MM-DD` format.
+- `windows`: Date-local windows. `isAvailable: false` windows represent closed sub-windows.
+
+**Behavior:**
+
+- Creates/updates an override marker for the date.
+- Replaces any existing override windows for that date.
+- Override takes precedence over weekly availability for that date.
+
+### setDateOverrideUnavailable
+
+Marks a date override as fully unavailable.
+
+```typescript
+setDateOverrideUnavailable(dateLocal: string): void
+```
+
+**Parameters:**
+
+- `dateLocal`: Local date key in `YYYY-MM-DD` format.
+
+**Behavior:**
+
+- Creates/updates override marker with full-day unavailable.
+- Clears override windows for that date.
+
+### removeDateOverride
+
+Removes a date override and its windows.
+
+```typescript
+removeDateOverride(dateLocal: string): void
+```
+
+**Parameters:**
+
+- `dateLocal`: Local date key in `YYYY-MM-DD` format.
+
+**Behavior:**
+
+- After removal, weekly availability applies again for that date.
+
+### clearDateOverrides
+
+Removes all date overrides.
+
+```typescript
+clearDateOverrides(): void
+```
+
+### getDateOverride
+
+Returns one date override state, if present.
+
+```typescript
+getDateOverride(
+  dateLocal: string
+): { overrideDay: AvailabilityOverrideDay; overrideRules: DateOverrideRule[] } | undefined
+```
+
+### getDateOverrides
+
+Returns all date override markers and rules.
+
+```typescript
+getDateOverrides(): { overrideDays: AvailabilityOverrideDay[]; overrideRules: DateOverrideRule[] }
+```
+
 ### addBusyTime
 
 Adds a single busy time that will be combined with availability-based restrictions.
@@ -401,8 +517,10 @@ findAvailableSlots(
 
 **Behavior:**
 
-- If no availability pattern is set, behaves like the standard Scheduler
+- If no weekly availability and no date overrides are set, behaves like the standard Scheduler
 - If availability is set, only returns slots within available periods
+- If a date override exists for a local date, it replaces weekly availability for that date
+- Date overrides work even if no weekly availability pattern is configured
 
 **Example:**
 
@@ -475,6 +593,34 @@ try {
     console.error('Invalid availability:', error.message)
 }
 ```
+
+### validateDateLocal
+
+Validates a date override key.
+
+```typescript
+function validateDateLocal(dateLocal: string): void
+```
+
+**Rules:**
+
+- Must be `YYYY-MM-DD`
+- Must be a real calendar date
+
+### validateDateOverrideRules
+
+Validates date override rules for one local date.
+
+```typescript
+function validateDateOverrideRules(dateLocal: string, rules: DateOverrideRule[]): void
+```
+
+**Rules:**
+
+- Rules must target the same `dateLocal`
+- Each rule requires valid `start`/`end` with `start < end`
+- `isAvailable`, if provided, must be boolean
+- Overlaps are rejected within available rules and within unavailable rules
 
 ## Validation
 

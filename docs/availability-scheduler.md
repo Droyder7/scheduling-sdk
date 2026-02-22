@@ -2,13 +2,14 @@
 
 Back: [Core Concepts](core-concepts.md) • Next: [API Reference](api-reference.md)
 
-Define recurring weekly availability patterns (e.g., business hours) and find available slots that respect both those patterns and manually-added busy times. This guide covers the `AvailabilityScheduler` class and related helpers.
+Define recurring weekly availability patterns (e.g., business hours), apply per-date overrides, and find available slots that respect both those rules and manually-added busy times. This guide covers the `AvailabilityScheduler` class and related helpers.
 
 ## Table of Contents
 
 - Core Concepts
 - Types and Interfaces
 - AvailabilityScheduler Class
+- Date Overrides
 - Helper Functions
 - Usage Examples
 - Best Practices
@@ -107,6 +108,12 @@ const scheduler = new AvailabilityScheduler(availability, 'America/New_York')
 
 - `setAvailability(availability: WeeklyAvailability): void` — replaces the existing availability pattern.
 - `getAvailability(): WeeklyAvailability | undefined` — returns the current availability pattern.
+- `setDateOverride(dateLocal, windows): void` — sets/updates one date override with custom windows.
+- `setDateOverrideUnavailable(dateLocal): void` — marks one date as fully unavailable.
+- `removeDateOverride(dateLocal): void` — removes override and reverts to weekly rules.
+- `clearDateOverrides(): void` — removes all overrides.
+- `getDateOverride(dateLocal): { overrideDay, overrideRules } | undefined` — reads one override.
+- `getDateOverrides(): { overrideDays, overrideRules }` — reads all overrides.
 - `addBusyTime(busyTime: BusyTime): void`
 - `addBusyTimes(busyTimes: BusyTime[]): void`
 - `clearBusyTimes(): void`
@@ -117,9 +124,11 @@ Find available time slots within the specified time range, considering both avai
 
 Important behavior:
 
-- If no availability pattern is set, behaves like the standard Scheduler
+- If no weekly availability and no date overrides are set, behaves like the standard Scheduler
 - If availability is set, only returns slots within available periods
 - Combines availability restrictions with manually added busy times
+- If a date override exists for a local date, it replaces weekly availability for that date
+- Date overrides also work when no weekly availability is configured
 
 ```typescript
 const slots = scheduler.findAvailableSlots(
@@ -127,6 +136,61 @@ const slots = scheduler.findAvailableSlots(
   new Date('2024-01-15T18:00:00Z'),
   { slotDuration: 60, slotSplit: 60, padding: 15 }
 )
+```
+
+## Date Overrides
+
+Use date overrides for one-off exceptions like holidays, short days, or special hours.
+
+### Override precedence
+
+- If an override exists for `dateLocal`, it fully replaces weekly availability for that date.
+- If no override exists, weekly availability applies.
+
+### Override methods
+
+```typescript
+setDateOverride(
+  dateLocal: string,
+  windows: Array<{ start: string | number; end: string | number; isAvailable?: boolean }>
+): void
+
+setDateOverrideUnavailable(dateLocal: string): void
+removeDateOverride(dateLocal: string): void
+clearDateOverrides(): void
+```
+
+Window semantics:
+
+- `isAvailable: true` or omitted means an available window.
+- `isAvailable: false` means an explicitly unavailable window.
+- Windows are local-date windows; cross-midnight windows are not supported.
+
+### Example: custom hours for one date
+
+```typescript
+const scheduler = new AvailabilityScheduler(businessHours, 'America/New_York')
+
+scheduler.setDateOverride('2024-12-24', [
+  { start: '09:00', end: '13:00' }, // available
+])
+```
+
+### Example: carve out a closed block
+
+```typescript
+const scheduler = new AvailabilityScheduler(undefined, 'UTC')
+
+scheduler.setDateOverride('2024-01-01', [
+  { start: '09:00', end: '12:00', isAvailable: true },
+  { start: '10:00', end: '11:00', isAvailable: false },
+])
+```
+
+### Example: full-day unavailable
+
+```typescript
+scheduler.setDateOverrideUnavailable('2024-12-25')
 ```
 
 ## Helper Functions
@@ -170,6 +234,19 @@ Validation rules:
 - Each schedule must have valid `days`, `start`, and `end`
 - Times must be valid and start must be before end
 - No overlapping schedules on the same day
+
+### `validateDateLocal(dateLocal: string): void`
+
+Validates that `dateLocal` is `YYYY-MM-DD` and a real calendar date.
+
+### `validateDateOverrideRules(dateLocal: string, rules: DateOverrideRule[]): void`
+
+Validates date-local override rules:
+
+- all rules match the provided `dateLocal`
+- time formats and ranges are valid (`start < end`)
+- `isAvailable`, when provided, is boolean
+- overlap checks are enforced by rule type (available vs unavailable)
 
 ## Usage Examples
 

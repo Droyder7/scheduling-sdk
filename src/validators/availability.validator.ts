@@ -26,6 +26,9 @@ function isValidTimeFormat(time: string): boolean {
 function parseTime(time: string | number): number {
 	if (typeof time === 'number') return time
 	const parts = time.split(':').map(Number)
+	if (parts.length !== 2 || parts.some(isNaN)) {
+		throw new Error(`Invalid time format: "${time}". Expected HH:mm format`)
+	}
 	const hours = parts[0] ?? 0
 	const minutes = parts[1] ?? 0
 	return hours * 60 + minutes
